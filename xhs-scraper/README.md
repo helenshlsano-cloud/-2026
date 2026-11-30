@@ -1,19 +1,9 @@
-# xhs-scraper：小红书笔记 + 评论批量抓取与分析
+# xhs-scraper：小红书资料抓取与研究整理
 
-两步：`npm run scrape` 抓取图文和评论（截图 + 数据），`npm run analyze` 按话题分类并把相似评论归组。
-
-用真实浏览器（登录你自己的账号）批量打开笔记，输出：
-
-| 文件 | 内容 |
-|---|---|
-| `output/<笔记ID>/note.png` | 笔记原貌截图 |
-| `output/<笔记ID>/comments.png`（或 `_1/_2…`） | 笔记正文 + 全部评论（含楼中楼）渲染长图，每 40 条一级评论一张 |
-| `output/<笔记ID>/note.json` / `comments.json` | 结构化原始数据 |
-| `output/notes.csv` | 所有笔记汇总（标题、正文、作者、点赞/收藏/评论/分享数、标签、图片链接） |
-| `output/comments.csv` | 所有评论汇总（含回复、点赞、时间、IP 属地），Excel 直接打开不乱码 |
-| `output/failed.json` | 失败的链接和原因 |
-
-原理：监听页面自己发出的笔记 / 评论 / 搜索接口响应来拿数据，不逆向签名，稳定性高。
+三步：
+1. `npm run scrape`：抓取帖子。文字直接取自页面数据（不 OCR，零 token），原图下载为 JPG，另存首屏截图，评论（含楼中楼）存为表格。
+2. `npm run catalog`：按 `research.json` 里的研究分类整理，生成帖子目录（标题、摘要、URL、评论数）和与研究相关的评论分类表。
+3. （可选）`npm run analyze`：自动归纳话题，并把意思相近的评论归成观点分组。
 
 ## 安装（在自己电脑上，需要 Node.js 18+）
 
@@ -23,7 +13,7 @@ npm run setup        # 安装依赖 + Chromium
 npm run login        # 弹出浏览器，扫码登录后回终端按回车（登录态会保存，只需一次）
 ```
 
-## 使用
+## 第一步：抓取
 
 **方式一：按链接列表抓**（把链接或 App 的「复制链接」分享文案逐行粘到 `urls.txt`，格式见 `urls.example.txt`）
 
@@ -34,10 +24,22 @@ node src/scrape.js --urls urls.txt
 **方式二：按关键词搜索后抓**
 
 ```bash
-node src/scrape.js --keyword 露营装备 --limit 50 --sort popularity_descending
+node src/scrape.js --keyword 复原妆造 --limit 50 --sort popularity_descending
 ```
 
-两者可同时使用。
+两者可同时使用。已经抓过的帖子会自动跳过，可以随时追加链接重跑。
+
+每个帖子一个文件夹 `output/<笔记ID>/`：
+
+| 文件 | 内容 |
+|---|---|
+| `text.txt` | 标题、作者、时间、链接、互动数据、标签、正文（直接取自页面数据） |
+| `images/01.jpg …` | 帖子原图（视频帖为封面） |
+| `note.png` | 帖子首屏截图（图片 + 文字的原貌） |
+| `comments.json` | 评论原始数据（含楼中楼）；运行第二步后生成 `评论.xlsx` |
+| `note.json` | 帖子结构化数据 |
+
+汇总：`output/notes.csv`、`output/comments.csv`；失败的链接记在 `output/failed.json`。
 
 ## 参数
 
@@ -53,10 +55,62 @@ node src/scrape.js --keyword 露营装备 --limit 50 --sort popularity_descendin
 | `--delay <a-b>` | 2000-5000 | 每条笔记之间的随机间隔（毫秒） |
 | `--headless` | | 不显示浏览器窗口 |
 | `--no-screenshot` | | 不截笔记原图 |
-| `--no-render` | | 不生成评论长图 |
+| `--no-images` | | 不下载原图 |
+| `--render` | | 额外生成「正文 + 评论」长图 |
+| `--force` | | 重新抓取已抓过的帖子 |
 | `--out <目录>` | output | 输出目录 |
 
-## 第二步：按话题分类 + 相似评论归类
+## 第二步：按研究兴趣整理（目录 + 相关评论）
+
+**先编辑 `research.json`：**
+- `research`：用几句话写你的论文题目和研究问题，模型据此判断哪些评论与研究相关；
+- `comment_rule`：哪些评论算相关，哪些不算；
+- `categories`：分类树，可以任意增删、多级嵌套。每个分类可写 `desc`（说明，帮助模型判断）和 `keywords`（离线模式使用的关键词）。
+
+默认分类：
+```
+妆造相关
+├─ 汉服
+│  └─ 复原妆造
+├─ 新中式
+├─ 混搭
+│  ├─ 汉洋混搭
+│  └─ 汉服日常
+└─ 和服改造
+   └─ 正绢
+摄影
+└─ 旅拍
+```
+帖子没有合适的小类时会归到上一级，比如归到「汉服」本身。
+
+**然后运行：**
+```bash
+export ANTHROPIC_API_KEY=你的key
+npm run catalog                # Claude 分类 + 写摘要
+npm run catalog:offline        # 或者零 token：按关键词分类，摘要取正文开头
+```
+
+**输出 `output/research/`：**
+
+| 文件 | 内容 |
+|---|---|
+| `研究资料汇总.xlsx` → 「帖子目录」 | 按分类排序：大类/中类/小类、其他相关分类、标题（可点击）、内容摘要、URL、评论数（平台/已抓/相关）、点赞、收藏、作者、发布时间、图片数、本地文件夹 |
+| `研究资料汇总.xlsx` → 「相关评论（按分类）」 | 只含与研究相关的评论，按分类排序、组内按点赞排序 |
+| `研究资料汇总.xlsx` → 「全部评论」 | 所有评论，带相关分类列 |
+| `目录.html` | 左侧是分类树目录，每个分类下列出帖子卡片（首图缩略图、摘要、链接）和该分类的相关评论 |
+| `目录.md` | Markdown 版目录，可贴进论文笔记 |
+| `<笔记ID>/评论.xlsx` | 该帖子的评论表 |
+
+**省 token 的设计：**
+- 文字直接从页面数据读取，不截图再识别；图片只保存，不发给模型。
+- 只发送标题、正文、标签和评论文字；每批 25 篇帖子、300 条评论；模型只返回相关评论的编号和分类编号。
+- 默认 `--effort low`。
+- 结果缓存在各帖子文件夹的 `research_cache.json`：之后新增帖子再运行，只处理新内容。修改 `research.json` 后会全部重新分类。
+- 每次运行结束会打印本次 token 用量。
+
+参数：`--model <id>`（默认 claude-opus-5-5，例如 `--model claude-haiku-5-5` 更便宜）、`--effort low|medium|high`、`--post-batch`、`--comment-batch`、`--concurrency`、`--config <文件>`、`--in <目录>`。
+
+## 第三步（可选）：自动话题 + 相似评论观点分组
 
 抓取完成后运行：
 

@@ -20,7 +20,7 @@ const { renderCommentImages } = require('./render');
 function parseArgs(argv) {
   const a = {
     urls: null, keyword: null, limit: 20, maxComments: 200, replies: true,
-    concurrency: 2, out: 'output', headless: false, screenshot: true, render: true,
+    concurrency: 2, out: 'output', headless: false, screenshot: true, render: false, images: true, force: false,
     delayMin: 2000, delayMax: 5000, sort: 'general',
   };
   for (let i = 2; i < argv.length; i++) {
@@ -36,6 +36,9 @@ function parseArgs(argv) {
       case '--headless': a.headless = true; break;
       case '--no-screenshot': a.screenshot = false; break;
       case '--no-render': a.render = false; break;
+      case '--render': a.render = true; break;
+      case '--no-images': a.images = false; break;
+      case '--force': a.force = true; break;
       case '--delay': { const [x, y] = v.split('-').map(Number); a.delayMin = x; a.delayMax = y ?? x; i++; break; }
       case '--sort': a.sort = v; i++; break; // general | time_descending | popularity_descending
       case '-h': case '--help':
@@ -102,6 +105,45 @@ function normalizeNote(raw, url) {
     tags: (g('tagList', 'tag_list') || []).map((t) => t.name).filter(Boolean),
     images,
   };
+}
+
+// ---------------- 文字 / 图片 ----------------
+const fmt = (t) => (t ? new Date(Number(t)).toLocaleString('zh-CN', { hour12: false }) : '');
+function noteText(n) {
+  return [`标题：${n.title}`, `作者：${n.author}`, `发布时间：${fmt(n.time)} ${n.ip_location}`, `链接：${n.url}`,
+    `点赞 ${n.liked_count} · 收藏 ${n.collected_count} · 评论 ${n.comment_count} · 分享 ${n.share_count}`,
+    `标签：${n.tags.map((t) => '#' + t).join(' ')}`, '', n.desc].join('\n');
+}
+
+/** 下载笔记原图；webp 等格式在浏览器里转成 JPG，方便插入论文/Word */
+async function saveImages(ctx, urls, dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const files = [];
+  let conv = null;
+  try {
+    for (let i = 0; i < urls.length; i++) {
+      const name = `${String(i + 1).padStart(2, '0')}.jpg`;
+      const file = path.join(dir, name);
+      if (fs.existsSync(file)) { files.push(`images/${name}`); continue; }
+      try {
+        const url = urls[i].replace(/^http:(\/\/[^/]*xhscdn)/, 'https:$1');
+        const res = await ctx.request.get(url, { headers: { referer: 'https://www.xiaohongshu.com/' }, timeout: 30000 });
+        if (!res.ok()) throw new Error(`HTTP ${res.status()}`);
+        const buf = await res.body();
+        const type = (res.headers()['content-type'] || '').split(';')[0];
+        if (type === 'image/jpeg') fs.writeFileSync(file, buf);
+        else {
+          conv = conv || (await ctx.newPage());
+          await conv.setContent(`<style>body{margin:0}img{display:block}</style><img id="i" src="data:${type || 'image/webp'};base64,${buf.toString('base64')}">`);
+          const { w, h } = await conv.evaluate(async () => { const im = document.getElementById('i'); await im.decode(); return { w: im.naturalWidth, h: im.naturalHeight }; });
+          await conv.setViewportSize({ width: w, height: h });
+          await conv.locator('#i').screenshot({ path: file, type: 'jpeg', quality: 92 });
+        }
+        files.push(`images/${name}`);
+      } catch (e) { log(`  图片 ${i + 1} 下载失败：${e.message}`); }
+    }
+  } finally { if (conv) await conv.close(); }
+  return files;
 }
 
 // ---------------- 搜索：收集笔记链接 ----------------
@@ -177,6 +219,11 @@ async function scrapeNote(ctx, url, opt) {
     const dir = path.join(opt.out, note.note_id);
     fs.mkdirSync(dir, { recursive: true });
 
+    // 文字：直接取页面数据，不截图、不 OCR，零 token
+    fs.writeFileSync(path.join(dir, 'text.txt'), noteText(note));
+    // 图片：直接下载原图（比逐张截图快），统一存为 JPG
+    if (opt.images && note.images.length) note.image_files = await saveImages(ctx, note.images, path.join(dir, 'images'));
+
     // 1) 笔记原貌截图（首屏）
     if (opt.screenshot) {
       const box = page.locator('#noteContainer, .note-container').first();
@@ -243,7 +290,7 @@ function writeCsv(file, rows, cols) {
 const ts = (t) => (t ? new Date(Number(t)).toLocaleString('zh-CN', { hour12: false }) : '');
 
 // ---------------- 主流程 ----------------
-(async () => {
+if (require.main === module) (async () => {
   const opt = parseArgs(process.argv);
   fs.mkdirSync(opt.out, { recursive: true });
   const ctx = await launch({ headless: opt.headless });
@@ -261,6 +308,13 @@ const ts = (t) => (t ? new Date(Number(t)).toLocaleString('zh-CN', { hour12: fal
     while (idx < urls.length) {
       const i = idx++, url = urls[i];
       log(`[${i + 1}/${urls.length}] 抓取 ${url}`);
+      const knownId = noteIdFromUrl(url);
+      const done = knownId && path.join(opt.out, knownId, 'note.json');
+      if (!opt.force && done && fs.existsSync(done)) { // 已抓过的跳过，省时间
+        results.push({ note: JSON.parse(fs.readFileSync(done, 'utf8')), comments: JSON.parse(fs.readFileSync(path.join(opt.out, knownId, 'comments.json'), 'utf8')) });
+        log(`  已存在，跳过（--force 可重抓）`);
+        continue;
+      }
       for (let attempt = 1; attempt <= 2; attempt++) {
         try { results.push(await scrapeNote(ctx, url, opt)); break; }
         catch (e) {
@@ -289,3 +343,5 @@ const ts = (t) => (t ? new Date(Number(t)).toLocaleString('zh-CN', { hour12: fal
   await ctx.close();
   log(`完成：成功 ${results.length}，失败 ${failed.length}，评论共 ${crow.length} 条 → ${path.resolve(opt.out)}`);
 })().catch((e) => { console.error(e); process.exit(1); });
+
+module.exports = { saveImages, noteText, normalizeNote };
