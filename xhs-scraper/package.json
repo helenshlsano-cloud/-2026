@@ -1,0 +1,14 @@
+{
+  "name": "xhs-scraper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "小红书笔记 + 评论批量抓取（截图 + JSON/CSV）",
+  "scripts": {
+    "setup": "npm install && npx playwright install chromium",
+    "login": "node src/login.js",
+    "scrape": "node src/scrape.js"
+  },
+  "dependencies": {
+    "playwright": "^1.48.0"
+  }
+}

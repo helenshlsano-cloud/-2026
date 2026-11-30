@@ -1,0 +1,4 @@
+# 每行一个笔记链接，# 开头为注释
+# 支持 App 分享的短链（xhslink.com）和网页链接（需带 xsec_token）
+https://www.xiaohongshu.com/explore/xxxxxxxxxxxxxxxxxxxxxxxx?xsec_token=XXXX&xsec_source=pc_search
+http://xhslink.com/a/xxxxxxxx
