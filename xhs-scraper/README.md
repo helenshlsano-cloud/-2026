@@ -1,9 +1,10 @@
 # xhs-scraper：小红书资料抓取与研究整理
 
-三步：
+步骤：
 1. `npm run scrape`：抓取帖子。文字直接取自页面数据（不 OCR，零 token），原图下载为 JPG，另存首屏截图，评论（含楼中楼）存为表格。
-2. `npm run catalog`：按 `research.json` 里的研究分类整理，生成帖子目录（标题、摘要、URL、评论数）和与研究相关的评论分类表。
-3. （可选）`npm run analyze`：自动归纳话题，并把意思相近的评论归成观点分组。
+2. （可选）`npm run ocr`：识别图片里的文字，结果会并入后面的分类、摘要和目录。
+3. `npm run catalog`：按 `research.json` 里的研究分类整理，生成帖子目录（标题、摘要、URL、评论数）和与研究相关的评论分类表。
+4. （可选）`npm run analyze`：自动归纳话题，并把意思相近的评论归成观点分组。
 
 ## 安装（在自己电脑上，需要 Node.js 18+）
 
@@ -59,6 +60,36 @@ node src/scrape.js --keyword 复原妆造 --limit 50 --sort popularity_descendin
 | `--render` | | 额外生成「正文 + 评论」长图 |
 | `--force` | | 重新抓取已抓过的帖子 |
 | `--out <目录>` | output | 输出目录 |
+
+## 识别图片里的文字（可选，在第一步之后、第二步之前运行）
+
+```bash
+npm run ocr          # Claude 识别：准确，能识别手写体、花字和排版复杂的图，按图片计 token
+npm run ocr:local    # 本地 Tesseract：免费、不联网（首次需下载约 2MB 中文语言包），艺术字/花字常有错字
+```
+
+- 结果写入每个帖子文件夹的 `图片文字.txt`（按图片分段）和 `ocr.json`。
+- 之后运行 `npm run catalog` 会自动使用图片文字：参与分类和写摘要，并出现在「帖子目录」表的「图片文字」列和 `目录.html` 的帖子卡片里。
+- 已识别的图片会跳过，新抓的帖子再运行时只识别新图片。
+
+**省 token 的做法（Claude 引擎）：**
+- 图片先缩小到长边 1024 像素再发送（`--max-side` 可调），一张约 1000 多 token；
+- 同一帖子的多张图片在一次请求里识别（`--per-call`，默认 6 张）；
+- 只要求原样转录文字，不描述画面；
+- `--max-images 3` 只识别每帖前 3 张（通常文字集中在前几张）；
+- `--model claude-haiku-5-5` 价格低很多，适合文字清晰的图片。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--engine claude\|local` | claude | 识别引擎 |
+| `--max-images <n>` | 全部 | 每个帖子最多识别几张 |
+| `--max-side <px>` | 1024 | 发送前缩小到的长边像素，字很小时可调到 1568 |
+| `--per-call <n>` | 6 | 每次请求的图片数 |
+| `--model <id>` | claude-opus-5-5 | 模型 |
+| `--effort` | low | 模型推理力度 |
+| `--concurrency <n>` | 3 | 并发请求数 |
+| `--force` | | 忽略缓存全部重新识别 |
+| `--lang-path <目录>` | | 本地引擎：语言包下载慢时，手动下载 `chi_sim.traineddata.gz`、`eng.traineddata.gz` 放到该目录 |
 
 ## 第二步：按研究兴趣整理（目录 + 相关评论）
 

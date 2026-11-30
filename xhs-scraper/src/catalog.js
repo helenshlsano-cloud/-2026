@@ -67,7 +67,10 @@ function loadPosts(dir) {
     for (const c of fs.existsSync(cf) ? JSON.parse(fs.readFileSync(cf, 'utf8')) : []) { push(c); for (const s of c.sub_comments || []) push(s, c.id); }
     const imgDir = path.join(dir, d.name, 'images');
     const images = fs.existsSync(imgDir) ? fs.readdirSync(imgDir).filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).sort().map((f) => `images/${f}`) : [];
-    posts.push({ ...note, dir: d.name, comments, image_files: images });
+    // 图片文字（运行 ocr 后才有）
+    const of = path.join(dir, d.name, 'ocr.json');
+    const ocr = fs.existsSync(of) ? Object.values(JSON.parse(fs.readFileSync(of, 'utf8')).images || {}).map((x) => x.text).filter(Boolean).join('\n') : '';
+    posts.push({ ...note, dir: d.name, comments, image_files: images, ocr_text: ocr });
   }
   return posts.sort((a, b) => num(b.time) - num(a.time));
 }
@@ -110,7 +113,7 @@ async function llmPosts(opt, cfg, nodes, posts) {
   const out = new Map();
   for (let s = 0; s < posts.length; s += opt.postBatch) {
     const slice = posts.slice(s, s + opt.postBatch);
-    const list = slice.map((p, i) => `[${i}] 标题：${p.title}\n标签：${(p.tags || []).join('、')}\n正文：${p.desc}`).join('\n\n');
+    const list = slice.map((p, i) => `[${i}] 标题：${p.title}\n标签：${(p.tags || []).join('、')}\n正文：${p.desc}${p.ocr_text ? `\n图片文字：${p.ocr_text}` : ''}`).join('\n\n');
     const r = await callJSON(opt, systemPrompt(cfg, nodes),
       `为下面每个帖子：写 30~60 字的中文内容摘要（客观概括帖子讲了什么）；给出最主要的分类 primary；如果还明显涉及其他分类，放进 secondary（可为空）。\n\n${list}`, schema);
     for (const x of r.posts) if (slice[x.i]) out.set(slice[x.i].dir, { summary: x.summary, primary: x.primary, secondary: x.secondary.filter((c) => c !== x.primary && c !== NONE) });
@@ -166,11 +169,11 @@ function rankNodes(nodes, text) {
     .sort((a, b) => b.s - a.s || b.n.path.length - a.n.path.length);
 }
 function offlinePost(nodes, p) {
-  const hits = rankNodes(nodes, `${p.title} ${p.title} ${(p.tags || []).join(' ')} ${p.desc}`);
+  const hits = rankNodes(nodes, `${p.title} ${p.title} ${(p.tags || []).join(' ')} ${p.desc} ${p.ocr_text}`);
   const primary = hits[0]?.n.id || NONE;
   const isAnc = (a, b) => b.startsWith(a + '.');
   return {
-    summary: p.desc.replace(/\s+/g, ' ').replace(/#\S+/g, '').trim().slice(0, 60) || p.title,
+    summary: (p.desc || p.ocr_text).replace(/\s+/g, ' ').replace(/#\S+/g, '').trim().slice(0, 60) || p.title,
     primary,
     secondary: hits.slice(1).map((x) => x.n.id).filter((id) => !isAnc(id, primary) && !isAnc(primary, id)),
   };
@@ -207,13 +210,13 @@ async function writeOutputs(opt, nodes, posts) {
   // ---- 汇总 Excel ----
   const wb = new ExcelJS.Workbook();
   const ws1 = wb.addWorksheet('帖子目录');
-  ws1.addRow([...lvNames, '其他相关分类', '标题', '内容摘要', 'URL', '评论数(平台)', '已抓评论', '相关评论', '点赞', '收藏', '作者', '发布时间', '图片数', '本地文件夹']);
+  ws1.addRow([...lvNames, '其他相关分类', '标题', '内容摘要', 'URL', '评论数(平台)', '已抓评论', '相关评论', '点赞', '收藏', '作者', '发布时间', '图片数', '本地文件夹', '图片文字']);
   for (const p of sorted) {
     ws1.addRow([...levels(nodeById.get(p.cls.primary), depth), p.cls.secondary.map((id) => nodeById.get(id)?.path.join('/')).filter(Boolean).join('；'),
       link(p.title || '(无标题)', p.url), p.cls.summary, link(p.url, p.url), p.comment_count, p.comments.length, relOf(p).length,
-      p.liked_count, p.collected_count, p.author, ts(p.time), p.image_files.length, link(p.dir, `../${p.dir}`)]);
+      p.liked_count, p.collected_count, p.author, ts(p.time), p.image_files.length, link(p.dir, `../${p.dir}`), p.ocr_text.slice(0, 32000)]);
   }
-  styleSheet(ws1, [...lvNames.map(() => 12), 18, 30, 50, 40, 10, 10, 10, 10, 10, 14, 18, 8, 26]);
+  styleSheet(ws1, [...lvNames.map(() => 12), 18, 30, 50, 40, 10, 10, 10, 10, 10, 14, 18, 8, 26, 60]);
 
   const ws2 = wb.addWorksheet('相关评论（按分类）');
   ws2.addRow([...lvNames, '帖子标题', '评论内容', '类型', '回复对象', '点赞', '昵称', '时间', 'IP属地', '帖子URL']);
@@ -252,7 +255,7 @@ async function writeOutputs(opt, nodes, posts) {
     <a class="t" href="${esc(p.url)}" target="_blank">${esc(p.title || '(无标题)')}</a>
     <div class="s">${esc(p.cls.summary)}</div>
     <div class="m">💬 平台 ${esc(p.comment_count)} · 已抓 ${p.comments.length} · 相关 ${relOf(p).length} · ❤ ${esc(p.liked_count)} · @${esc(p.author)} · <a href="../${esc(p.dir)}/">本地文件夹</a></div>
-    <div class="u">${esc(p.url)}</div></div></div>`;
+    <div class="u">${esc(p.url)}</div>${p.ocr_text ? `<details><summary>图片文字</summary><div class="ocr">${esc(p.ocr_text)}</div></details>` : ''}</div></div>`;
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>研究资料目录</title><style>
 :root{--bg:#f6f7f9;--card:#fff;--fg:#1f2328;--mute:#6e7781;--line:#e5e7eb;--accent:#c0392b}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--fg:#e6edf3;--mute:#8b949e;--line:#30363d}}
@@ -263,7 +266,7 @@ h2{border-left:4px solid var(--accent);padding-left:10px;margin-top:36px}h3,h4{m
 .pc{display:flex;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0}
 .pc img{width:96px;height:128px;object-fit:cover;border-radius:6px;flex:none}.t{font-weight:600;color:var(--fg)}.s{margin:4px 0}.m,.u{color:var(--mute);font-size:13px;word-break:break-all}.m a{color:var(--accent)}
 .also{color:var(--mute);font-size:14px}table{width:100%;border-collapse:collapse;background:var(--card);font-size:14px}td,th{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
-summary{cursor:pointer;color:var(--mute);margin:8px 0}@media (max-width:760px){nav{display:none}}
+summary{cursor:pointer;color:var(--mute);margin:8px 0}.ocr{white-space:pre-wrap;font-size:13px}@media (max-width:760px){nav{display:none}}
 </style></head><body><div class="wrap"><nav><b>目录</b>${sec.map((g) => `<a href="#c${esc(g.id)}" style="padding-left:${(g.level - 1) * 14}px">${esc(g.node ? g.node.name : '未归类')} <span>${g.node ? total(g) : g.ps.length}</span></a>`).join('')}</nav><main>
 <h1>研究资料目录</h1><div class="m">${posts.length} 篇帖子 · ${posts.reduce((s, p) => s + p.comments.length, 0)} 条评论 · 相关评论 ${relRows.length} 条 · 生成于 ${esc(new Date().toLocaleString('zh-CN', { hour12: false }))}</div>
 ${sec.map((g) => {
@@ -306,7 +309,7 @@ ${g.cs.length ? `<details><summary>本分类相关评论 ${g.cs.length} 条</sum
     const f = path.join(opt.in, p.dir, 'research_cache.json');
     const cache = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};
     p.cacheFile = f;
-    p.postHash = sha(cfgHash + p.title + p.desc + (p.tags || []).join());
+    p.postHash = sha(cfgHash + p.title + p.desc + (p.tags || []).join() + p.ocr_text);
     p.cls = cache.postHash === p.postHash ? cache.cls : null;
     p.ccls = cache.cfgHash === cfgHash && cache.ccls ? cache.ccls : {};
   }

@@ -10,11 +10,14 @@
     "analyze": "node src/analyze.js",
     "analyze:offline": "node src/analyze.js --offline",
     "catalog": "node src/catalog.js",
-    "catalog:offline": "node src/catalog.js --offline"
+    "catalog:offline": "node src/catalog.js --offline",
+    "ocr": "node src/ocr.js",
+    "ocr:local": "node src/ocr.js --engine local"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
     "exceljs": "^4.4.0",
-    "playwright": "^1.48.0"
+    "playwright": "^1.48.0",
+    "tesseract.js": "^7.0.0"
   }
 }
