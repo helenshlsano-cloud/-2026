@@ -57,6 +57,7 @@ function loadPosts(dir) {
     const nf = path.join(dir, d.name, 'note.json');
     if (!d.isDirectory() || !fs.existsSync(nf)) continue;
     const note = JSON.parse(fs.readFileSync(nf, 'utf8'));
+    note.scraped_at = note.scraped_at || fs.statSync(nf).mtimeMs; // 旧数据没有访问时间时，用文件保存时间代替
     const cf = path.join(dir, d.name, 'comments.json');
     const comments = [];
     const push = (c, parent) => comments.push({
@@ -210,21 +211,21 @@ async function writeOutputs(opt, nodes, posts) {
   // ---- 汇总 Excel ----
   const wb = new ExcelJS.Workbook();
   const ws1 = wb.addWorksheet('帖子目录');
-  ws1.addRow([...lvNames, '其他相关分类', '标题', '内容摘要', 'URL', '评论数(平台)', '已抓评论', '相关评论', '点赞', '收藏', '作者', '发布时间', '图片数', '本地文件夹', '图片文字']);
+  ws1.addRow([...lvNames, '其他相关分类', '标题', '内容摘要', 'URL', '评论数(平台)', '已抓评论', '相关评论', '点赞', '收藏', '作者', '发布时间', '访问时间', '图片数', '本地文件夹', '图片文字']);
   for (const p of sorted) {
     ws1.addRow([...levels(nodeById.get(p.cls.primary), depth), p.cls.secondary.map((id) => nodeById.get(id)?.path.join('/')).filter(Boolean).join('；'),
       link(p.title || '(无标题)', p.url), p.cls.summary, link(p.url, p.url), p.comment_count, p.comments.length, relOf(p).length,
-      p.liked_count, p.collected_count, p.author, ts(p.time), p.image_files.length, link(p.dir, `../${p.dir}`), p.ocr_text.slice(0, 32000)]);
+      p.liked_count, p.collected_count, p.author, ts(p.time), ts(p.scraped_at), p.image_files.length, link(p.dir, `../${p.dir}`), p.ocr_text.slice(0, 32000)]);
   }
-  styleSheet(ws1, [...lvNames.map(() => 12), 18, 30, 50, 40, 10, 10, 10, 10, 10, 14, 18, 8, 26, 60]);
+  styleSheet(ws1, [...lvNames.map(() => 12), 18, 30, 50, 40, 10, 10, 10, 10, 10, 14, 18, 18, 8, 26, 60]);
 
   const ws2 = wb.addWorksheet('相关评论（按分类）');
-  ws2.addRow([...lvNames, '帖子标题', '评论内容', '类型', '回复对象', '点赞', '昵称', '时间', 'IP属地', '帖子URL']);
+  ws2.addRow([...lvNames, '帖子标题', '评论内容', '类型', '回复对象', '点赞', '昵称', '时间', 'IP属地', '帖子URL', '访问时间']);
   const relRows = [];
   for (const p of posts) for (const c of relOf(p)) relRows.push({ p, c, cat: p.ccls[c.id] });
   relRows.sort((a, b) => rank(a.cat) - rank(b.cat) || b.c.like_count - a.c.like_count);
-  for (const { p, c, cat } of relRows) ws2.addRow([...levels(nodeById.get(cat), depth), p.title, c.content, c.parent_id ? '回复' : '评论', c.reply_to, c.like_count, c.nickname, c.time, c.ip_location, link(p.url, p.url)]);
-  styleSheet(ws2, [...lvNames.map(() => 12), 26, 60, 8, 12, 8, 14, 18, 10, 30]);
+  for (const { p, c, cat } of relRows) ws2.addRow([...levels(nodeById.get(cat), depth), p.title, c.content, c.parent_id ? '回复' : '评论', c.reply_to, c.like_count, c.nickname, c.time, c.ip_location, link(p.url, p.url), ts(p.scraped_at)]);
+  styleSheet(ws2, [...lvNames.map(() => 12), 26, 60, 8, 12, 8, 14, 18, 10, 30, 18]);
 
   const ws3 = wb.addWorksheet('全部评论');
   ws3.addRow(['帖子标题', '评论内容', '类型', '回复对象', '点赞', '昵称', '时间', 'IP属地', '相关分类', '帖子URL']);
@@ -254,7 +255,7 @@ async function writeOutputs(opt, nodes, posts) {
   const card = (p) => `<div class="pc">${p.image_files[0] ? `<img loading="lazy" src="../${esc(p.dir)}/${esc(p.image_files[0])}">` : ''}<div>
     <a class="t" href="${esc(p.url)}" target="_blank">${esc(p.title || '(无标题)')}</a>
     <div class="s">${esc(p.cls.summary)}</div>
-    <div class="m">💬 平台 ${esc(p.comment_count)} · 已抓 ${p.comments.length} · 相关 ${relOf(p).length} · ❤ ${esc(p.liked_count)} · @${esc(p.author)} · <a href="../${esc(p.dir)}/">本地文件夹</a></div>
+    <div class="m">💬 平台 ${esc(p.comment_count)} · 已抓 ${p.comments.length} · 相关 ${relOf(p).length} · ❤ ${esc(p.liked_count)} · @${esc(p.author)} · 访问 ${esc(ts(p.scraped_at))} · <a href="../${esc(p.dir)}/">本地文件夹</a></div>
     <div class="u">${esc(p.url)}</div>${p.ocr_text ? `<details><summary>图片文字</summary><div class="ocr">${esc(p.ocr_text)}</div></details>` : ''}</div></div>`;
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>研究资料目录</title><style>
 :root{--bg:#f6f7f9;--card:#fff;--fg:#1f2328;--mute:#6e7781;--line:#e5e7eb;--accent:#c0392b}
@@ -279,12 +280,12 @@ ${g.cs.length ? `<details><summary>本分类相关评论 ${g.cs.length} 条</sum
 </main></div></body></html>`;
   fs.writeFileSync(path.join(outDir, '目录.html'), html);
 
-  const md = ['# 研究资料目录\n'];
+  const md = [`# 研究资料目录\n\n整理时间：${new Date().toLocaleString('zh-CN', { hour12: false })}\n`];
   for (const g of sec) {
     if (!g.ps.length && !g.cs.length && g.id !== NONE && !total(g)) continue;
     md.push(`\n${'#'.repeat(Math.min(g.level + 1, 6))} ${g.title}（${g.node ? total(g) : g.ps.length} 篇）\n`);
-    if (g.ps.length) md.push('\n| 标题 | 内容摘要 | 评论数（平台/已抓/相关） | URL |\n|---|---|---|---|\n' +
-      g.ps.map((p) => `| ${(p.title || '').replace(/\|/g, '/')} | ${p.cls.summary.replace(/\|/g, '/')} | ${p.comment_count}/${p.comments.length}/${relOf(p).length} | ${p.url} |`).join('\n') + '\n');
+    if (g.ps.length) md.push('\n| 标题 | 内容摘要 | 评论数（平台/已抓/相关） | URL | 访问时间 |\n|---|---|---|---|---|\n' +
+      g.ps.map((p) => `| ${(p.title || '').replace(/\|/g, '/')} | ${p.cls.summary.replace(/\|/g, '/')} | ${p.comment_count}/${p.comments.length}/${relOf(p).length} | ${p.url} | ${ts(p.scraped_at)} |`).join('\n') + '\n');
   }
   fs.writeFileSync(path.join(outDir, '目录.md'), md.join(''));
   return outDir;

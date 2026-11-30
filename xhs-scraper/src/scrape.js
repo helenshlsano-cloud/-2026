@@ -110,7 +110,7 @@ function normalizeNote(raw, url) {
 // ---------------- 文字 / 图片 ----------------
 const fmt = (t) => (t ? new Date(Number(t)).toLocaleString('zh-CN', { hour12: false }) : '');
 function noteText(n) {
-  return [`标题：${n.title}`, `作者：${n.author}`, `发布时间：${fmt(n.time)} ${n.ip_location}`, `链接：${n.url}`,
+  return [`标题：${n.title}`, `作者：${n.author}`, `发布时间：${fmt(n.time)} ${n.ip_location}`, `链接：${n.url}`, `访问时间：${fmt(n.scraped_at)}`,
     `点赞 ${n.liked_count} · 收藏 ${n.collected_count} · 评论 ${n.comment_count} · 分享 ${n.share_count}`,
     `标签：${n.tags.map((t) => '#' + t).join(' ')}`, '', n.desc].join('\n');
 }
@@ -215,6 +215,7 @@ async function scrapeNote(ctx, url, opt) {
     const note = normalizeNote((await readInitialNote(page, noteId)) || feedNote, finalUrl);
     if (!note || (!note.title && !note.desc)) throw new Error('未能读取笔记内容（可能未登录、笔记已删除或链接缺少 xsec_token）');
     note.note_id = note.note_id || noteId;
+    note.scraped_at = Date.now(); // 访问时间（抓取时间），用于引用
 
     const dir = path.join(opt.out, note.note_id);
     fs.mkdirSync(dir, { recursive: true });
@@ -329,8 +330,8 @@ if (require.main === module) (async () => {
   await Promise.all(Array.from({ length: opt.concurrency }, (_, w) => worker(w)));
 
   // 汇总表
-  writeCsv(path.join(opt.out, 'notes.csv'), results.map(({ note: n, comments }) => ({ ...n, time: ts(n.time), scraped_comments: comments.length })),
-    ['note_id', 'title', 'desc', 'author', 'author_id', 'time', 'ip_location', 'liked_count', 'collected_count', 'comment_count', 'share_count', 'scraped_comments', 'tags', 'type', 'images', 'url']);
+  writeCsv(path.join(opt.out, 'notes.csv'), results.map(({ note: n, comments }) => ({ ...n, time: ts(n.time), scraped_at: ts(n.scraped_at), scraped_comments: comments.length })),
+    ['note_id', 'title', 'desc', 'author', 'author_id', 'time', 'ip_location', 'liked_count', 'collected_count', 'comment_count', 'share_count', 'scraped_comments', 'scraped_at', 'tags', 'type', 'images', 'url']);
   const crow = [];
   for (const { note, comments } of results) for (const c of comments) {
     const base = (x, parent) => ({ note_id: note.note_id, note_title: note.title, comment_id: x.id, parent_id: parent || '', nickname: x.user_info?.nickname, user_id: x.user_info?.user_id, content: x.content, like_count: x.like_count, time: ts(x.create_time), ip_location: x.ip_location, reply_count: parent ? '' : x.sub_comment_count, reply_to: x.target_comment?.user_info?.nickname || '' });
