@@ -6,9 +6,12 @@
   "scripts": {
     "setup": "npm install && npx playwright install chromium",
     "login": "node src/login.js",
-    "scrape": "node src/scrape.js"
+    "scrape": "node src/scrape.js",
+    "analyze": "node src/analyze.js",
+    "analyze:offline": "node src/analyze.js --offline"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "playwright": "^1.48.0"
   }
 }
