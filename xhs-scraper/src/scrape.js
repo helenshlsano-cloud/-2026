@@ -19,7 +19,7 @@ const { renderCommentImages } = require('./render');
 // ---------------- 参数 ----------------
 function parseArgs(argv) {
   const a = {
-    urls: null, keyword: null, limit: 20, maxComments: 200, replies: true,
+    urls: null, keyword: null, limit: 20, maxComments: 200, replies: true, maxReplyRounds: 0,
     concurrency: 2, out: 'output', headless: false, screenshot: true, render: false, images: true, force: false,
     delayMin: 2000, delayMax: 5000, sort: 'general',
   };
@@ -31,6 +31,7 @@ function parseArgs(argv) {
       case '--limit': a.limit = +v; i++; break;
       case '--max-comments': a.maxComments = +v; i++; break;
       case '--no-replies': a.replies = false; break;
+      case '--max-reply-rounds': a.maxReplyRounds = +v; i++; break;
       case '--concurrency': a.concurrency = Math.max(1, +v); i++; break;
       case '--out': a.out = v; i++; break;
       case '--headless': a.headless = true; break;
@@ -146,6 +147,23 @@ async function saveImages(ctx, urls, dir) {
   return files;
 }
 
+// ---------------- 评论完整度 ----------------
+const parseCount = (v) => { const s = String(v ?? '').trim(); const n = parseFloat(s); return isNaN(n) ? null : /万|w/i.test(s) ? Math.round(n * 1e4) : n; };
+function crawlStats(note, list, { hitCap, replies }) {
+  const top = list.length;
+  const got = list.reduce((s, c) => s + c.sub_comments.length, 0);
+  const expected = list.reduce((s, c) => s + (Number(c.sub_comment_count) || 0), 0);
+  const platform = parseCount(note.comment_count);
+  const total = top + got;
+  const ratio = platform ? Math.min(1, total / platform) : null;
+  const reasons = [];
+  if (hitCap) reasons.push('一级评论达到 --max-comments 上限');
+  if (!replies && expected > got) reasons.push('未展开二级回复（--no-replies）');
+  else if (expected > got) reasons.push(`二级回复少 ${expected - got} 条`);
+  if (ratio !== null && ratio < 0.8) reasons.push(`仅抓到平台评论数的 ${Math.round(ratio * 100)}%`);
+  return { top, replies: got, replies_expected: expected, total, platform, ratio, incomplete: reasons.length > 0, note: reasons.join('；') || '完整' };
+}
+
 // ---------------- 搜索：收集笔记链接 ----------------
 async function collectByKeyword(ctx, opt) {
   const page = await ctx.newPage();
@@ -183,25 +201,29 @@ async function scrapeNote(ctx, url, opt) {
   const pendingSubs = []; // [rootId, subs[]]
   let feedNote = null;
   let commentsEnded = false;
+  let inflight = 0, subResponses = 0;
 
+  // 监听所有评论类接口：带 root_comment_id 的是二级回复，否则是一级评论（折叠评论如果走单独接口，也会被这里收进来）
   page.on('response', async (res) => {
     const u = res.url();
     if (!u.includes('/api/sns/web/')) return;
+    const isComment = /\/comment\//.test(u), isFeed = u.includes('/api/sns/web/v1/feed');
+    if (!isComment && !isFeed) return;
+    inflight++;
     try {
-      if (u.includes('/comment/page')) {
-        const j = await res.json();
-        for (const c of j?.data?.comments || []) if (!comments.has(c.id)) comments.set(c.id, { ...c, sub_comments: [...(c.sub_comments || [])] });
-        if (j?.data && j.data.has_more === false) commentsEnded = true;
-      } else if (u.includes('/comment/sub/page')) {
-        const root = new URL(u).searchParams.get('root_comment_id');
-        const j = await res.json();
-        pendingSubs.push([root, j?.data?.comments || []]);
-      } else if (u.includes('/api/sns/web/v1/feed')) {
-        const j = await res.json();
-        feedNote = j?.data?.items?.[0]?.note_card || feedNote;
+      const j = await res.json();
+      if (isFeed) { feedNote = j?.data?.items?.[0]?.note_card || feedNote; return; }
+      const list = j?.data?.comments;
+      if (!Array.isArray(list)) return;
+      const root = new URL(u).searchParams.get('root_comment_id');
+      if (root) { pendingSubs.push([root, list]); subResponses++; }
+      else {
+        for (const c of list) if (!comments.has(c.id)) comments.set(c.id, { ...c, sub_comments: [...(c.sub_comments || [])] });
+        if (u.includes('/comment/page') && j.data.has_more === false) commentsEnded = true;
       }
-    } catch {}
+    } catch {} finally { inflight--; }
   });
+  const settle = async () => { for (let t = 0; t < 50 && inflight > 0; t++) await sleep(100); await sleep(800); };
 
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
@@ -246,20 +268,31 @@ async function scrapeNote(ctx, url, opt) {
 
     // 3) 展开楼中楼回复
     if (opt.replies) {
-      for (let round = 0; round < 30; round++) {
-        const btns = page.locator('.show-more:visible');
+      // 「展开 N 条回复」「展开更多回复」以及「折叠的评论 / 查看折叠评论」之类的入口
+      const EXPAND = /展开.*(回复|评论)|展开更多|查看更多(回复|评论)|折叠/;
+      const area = page.locator('.comments-container, .comments-el, .note-scroller').first();
+      const btnSel = '.show-more, .fold-comments, [class*="fold"], [class*="show-more"], [class*="expand"]';
+      let idle = 0;
+      for (let round = 0; opt.maxReplyRounds <= 0 || round < opt.maxReplyRounds; round++) {
+        const scope = (await area.count()) ? area : page;
+        const btns = scope.locator(btnSel).filter({ hasText: EXPAND }).filter({ hasNotText: /收起/ });
         const n = await btns.count();
         if (!n) break;
+        const before = subResponses + comments.size;
         let clicked = 0;
         for (let i = 0; i < n; i++) {
           const b = btns.nth(i);
-          const t = (await b.innerText().catch(() => '')) || '';
-          if (!/展开|更多/.test(t)) continue;
+          if (!(await b.isVisible().catch(() => false))) continue;
           await b.click({ timeout: 3000 }).then(() => clicked++).catch(() => {});
           await sleep(rand(600, 1200));
         }
         if (!clicked) break;
+        await settle();
+        // 连续 3 轮点了按钮却没有加载出新内容，说明按钮失效，停止以免死循环
+        idle = subResponses + comments.size === before ? idle + 1 : 0;
+        if (idle >= 3) { log('  展开按钮连续 3 次无新内容，停止展开'); break; }
       }
+      await settle(); // 等最后一批回复的响应处理完
       for (const [root, subs] of pendingSubs) {
         const c = comments.get(root);
         if (!c) continue;
@@ -268,7 +301,10 @@ async function scrapeNote(ctx, url, opt) {
       }
     }
 
+    await settle();
     const list = [...comments.values()].slice(0, opt.maxComments);
+    note.crawl_stats = crawlStats(note, list, { hitCap: comments.size >= opt.maxComments && !commentsEnded, replies: opt.replies });
+    if (note.crawl_stats.incomplete) log(`  ⚠ 评论可能不全：${note.crawl_stats.note}`);
     fs.writeFileSync(path.join(dir, 'note.json'), JSON.stringify(note, null, 2));
     fs.writeFileSync(path.join(dir, 'comments.json'), JSON.stringify(list, null, 2));
 
@@ -330,8 +366,10 @@ if (require.main === module) (async () => {
   await Promise.all(Array.from({ length: opt.concurrency }, (_, w) => worker(w)));
 
   // 汇总表
-  writeCsv(path.join(opt.out, 'notes.csv'), results.map(({ note: n, comments }) => ({ ...n, time: ts(n.time), scraped_at: ts(n.scraped_at), scraped_comments: comments.length })),
-    ['note_id', 'title', 'desc', 'author', 'author_id', 'time', 'ip_location', 'liked_count', 'collected_count', 'comment_count', 'share_count', 'scraped_comments', 'scraped_at', 'tags', 'type', 'images', 'url']);
+  for (const r of results) r.note.crawl_stats = r.note.crawl_stats || crawlStats(r.note, r.comments, { hitCap: false, replies: true }); // 旧数据补算
+  writeCsv(path.join(opt.out, 'notes.csv'), results.map(({ note: n, comments }) => ({ ...n, time: ts(n.time), scraped_at: ts(n.scraped_at), scraped_comments: comments.length,
+    scraped_total: n.crawl_stats.total, completeness: n.crawl_stats.ratio == null ? '' : `${Math.round(n.crawl_stats.ratio * 100)}%`, crawl_note: n.crawl_stats.note })),
+    ['note_id', 'title', 'desc', 'author', 'author_id', 'time', 'ip_location', 'liked_count', 'collected_count', 'comment_count', 'share_count', 'scraped_comments', 'scraped_total', 'completeness', 'crawl_note', 'scraped_at', 'tags', 'type', 'images', 'url']);
   const crow = [];
   for (const { note, comments } of results) for (const c of comments) {
     const base = (x, parent) => ({ note_id: note.note_id, note_title: note.title, comment_id: x.id, parent_id: parent || '', nickname: x.user_info?.nickname, user_id: x.user_info?.user_id, content: x.content, like_count: x.like_count, time: ts(x.create_time), ip_location: x.ip_location, reply_count: parent ? '' : x.sub_comment_count, reply_to: x.target_comment?.user_info?.nickname || '' });
@@ -340,6 +378,13 @@ if (require.main === module) (async () => {
   }
   writeCsv(path.join(opt.out, 'comments.csv'), crow, ['note_id', 'note_title', 'comment_id', 'parent_id', 'nickname', 'user_id', 'content', 'like_count', 'time', 'ip_location', 'reply_count', 'reply_to']);
   if (failed.length) fs.writeFileSync(path.join(opt.out, 'failed.json'), JSON.stringify(failed, null, 2));
+  // 评论可能不全的帖子：可直接 node src/scrape.js --urls output/incomplete.txt --force --max-comments 99999 补抓
+  const incomplete = results.filter((r) => r.note.crawl_stats.incomplete);
+  const incFile = path.join(opt.out, 'incomplete.txt');
+  if (incomplete.length) {
+    fs.writeFileSync(incFile, incomplete.map((r) => `# ${r.note.title}｜${r.note.crawl_stats.note}\n${r.note.url}`).join('\n') + '\n');
+    log(`⚠ ${incomplete.length} 篇帖子评论可能不全，链接已写入 ${incFile}`);
+  } else if (fs.existsSync(incFile)) fs.unlinkSync(incFile);
 
   await ctx.close();
   log(`完成：成功 ${results.length}，失败 ${failed.length}，评论共 ${crow.length} 条 → ${path.resolve(opt.out)}`);

@@ -42,6 +42,24 @@ node src/scrape.js --keyword 复原妆造 --limit 50 --sort popularity_descendin
 
 汇总：`output/notes.csv`、`output/comments.csv`；失败的链接记在 `output/failed.json`。
 
+**评论、二级回复和折叠评论：**
+- 一级评论滚动加载，默认每帖最多 200 条；要全部抓取用 `--max-comments 99999`。
+- 二级回复会反复点击「展开 N 条回复」「展开更多回复」，直到没有可展开的按钮。回复的回复在小红书里平铺在同一条一级评论下，也会抓到，并记录「回复对象」。
+- 页面上「查看折叠评论」之类的入口也会被点击，加载出来的评论一并保存。平台已删除或屏蔽、页面不显示的评论无法抓取。
+- 点击了按钮却连续 3 轮没有新内容时，会自动停止，避免卡住。
+
+**完整度检查：** 每个帖子会把「已抓评论（一级 + 回复）」和平台显示的评论数对比，记录在 `note.json` 的 `crawl_stats` 中。在以下情况标记为「可能不全」：
+- 已抓数量不到平台评论数的 80%；
+- 二级回复少于平台标注的回复数；
+- 一级评论达到了 `--max-comments` 上限。
+
+可能不全的帖子：
+- 链接写入 `output/incomplete.txt`，补抓：`node src/scrape.js --urls output/incomplete.txt --force --max-comments 99999`；
+- 在目录表格中标黄，并有「抓取完整度」「抓取说明」两列。
+
+平台评论数里包含已删除或被屏蔽的评论，所以 90% 多一般属于正常。
+
+
 ## 参数
 
 | 参数 | 默认 | 说明 |
@@ -51,7 +69,8 @@ node src/scrape.js --keyword 复原妆造 --limit 50 --sort popularity_descendin
 | `--limit <n>` | 20 | 关键词模式抓取笔记数 |
 | `--sort <方式>` | general | `general` 综合 / `time_descending` 最新 / `popularity_descending` 最热 |
 | `--max-comments <n>` | 200 | 每条笔记最多抓多少条一级评论 |
-| `--no-replies` | | 不展开楼中楼（更快） |
+| `--no-replies` | | 不展开二级回复（更快） |
+| `--max-reply-rounds <n>` | 不限 | 展开二级回复最多点几轮；默认一直点到没有「展开」按钮为止 |
 | `--concurrency <n>` | 2 | 同时打开的笔记数 |
 | `--delay <a-b>` | 2000-5000 | 每条笔记之间的随机间隔（毫秒） |
 | `--headless` | | 不显示浏览器窗口 |
